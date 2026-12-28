@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ckb" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تێبینییەکانم</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef2f6;--card:#fff;--ink:#17202e;--mute:#5d6a7e;--accent:#3b4cc0}
+@media(prefers-color-scheme:dark){:root{--bg:#121722;--card:#1c2333;--ink:#e8ecf5;--mute:#9aa6bd;--accent:#8c9bff}}
+body{margin:0 auto;max-width:36rem;padding:1.2rem;background:var(--bg);color:var(--ink);font:1rem/1.8 Tahoma,sans-serif}
+article{background:var(--card);border-radius:.6rem;padding:.8rem 1rem;margin:.7rem 0;border-inline-start:4px solid var(--accent);white-space:pre-wrap;overflow-wrap:anywhere}
+small{display:block;color:var(--mute)}
+input,textarea,button{font:inherit;box-sizing:border-box;width:100%;margin:.3rem 0;padding:.6rem;border-radius:.5rem;border:1px solid var(--mute);background:var(--card);color:var(--ink)}
+button{background:var(--accent);color:var(--bg);border:0}
+article button{width:auto;padding:0 .6rem}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>تێبینییەکانم</h1>
+<small>کاتی هاتن و چوونی سەردانیکەران بە کۆدێکی بێناو تۆمار دەکرێت.</small>
+
+<section id="login" hidden>
+  <input id="email" type="email" placeholder="ئیمەیڵ">
+  <input id="pass" type="password" placeholder="وشەی نهێنی">
+  <button id="enter">چوونەژوورەوە</button>
+</section>
+<section id="admin" hidden>
+  <textarea id="text" rows="4" placeholder="تێبینیی ئەمڕۆ"></textarea>
+  <button id="add">بڵاوکردنەوە</button>
+</section>
+<main id="notes">بارکردن…</main>
+<section id="logbox" hidden>
+  <h2>سەردانەکان</h2>
+  <p id="stats"></p>
+  <div id="log"></div>
+</section>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInAnonymously,signInWithEmailAndPassword} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,collection,doc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ١) زانیارییەکانی Firebase لێرە دابنێ
+const config={apiKey:"AIzaSyCJ2WyN-UDw132raOSJOQbd1N0pc1KFzV8",authDomain:"hasti-shasham.firebaseapp.com",projectId:"hasti-shasham",appId:"1:749244837517:web:1e0f8179f1fd3af0ae7cc4"};
+// ٢) ئیمەیڵی خۆت
+const OWNER="admin@mynotes.example";
+
+const app=initializeApp(config),auth=getAuth(app),db=getFirestore(app);
+const $=id=>document.getElementById(id);
+const adminPage=location.hash==="#admin";
+const time=t=>t?t.toDate().toLocaleString("en-GB"):"…";
+let visit=null,lastSeen=0,started=false;
+
+function el(tag,text,parent){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+
+function showNotes(owner){
+  onSnapshot(query(collection(db,"notes"),orderBy("at","desc")),snap=>{
+    $("notes").textContent=snap.empty?"هێشتا هیچ تێبینییەک نییە.":"";
+    snap.forEach(d=>{
+      const a=el("article",d.data().text,$("notes"));
+      el("small",time(d.data().at),a);
+      if(owner) el("button","سڕینەوە",a).onclick=()=>deleteDoc(d.ref);
+    });
+  },()=>$("notes").textContent="بارنەبوو. ڕێکخستنی Firebase بپشکنە.");
+}
+
+function showLog(){
+  $("logbox").hidden=false;
+  onSnapshot(query(collection(db,"visits"),orderBy("in","desc"),limit(300)),snap=>{
+    const rows=snap.docs.map(d=>d.data());
+    const today=rows.filter(v=>v.in&&v.in.toDate().toDateString()===new Date().toDateString());
+    $("stats").textContent=`ئەمڕۆ: ${today.length} سەردان، ${new Set(today.map(v=>v.uid)).size} کەس`;
+    $("log").textContent="";
+    rows.forEach(v=>{
+      const times=rows.filter(r=>r.uid===v.uid).length;
+      const mins=v.in&&v.last?Math.round((v.last-v.in)/60):0;
+      const a=el("article",`سەردانیکەر #${v.uid.slice(0,5)} (${times} جار)`,$("log"));
+      el("small",`هاتن: ${time(v.in)}`,a);
+      el("small",`دوایین بینین: ${time(v.last)}`,a);
+      el("small",`ماوە: نزیکەی ${mins} خولەک`,a);
+    });
+  });
+}
+
+async function startVisit(uid){
+  lastSeen=Date.now();
+  visit=await addDoc(collection(db,"visits"),{uid,in:serverTimestamp(),last:serverTimestamp()});
+}
+function ping(){
+  if(!visit)return;
+  lastSeen=Date.now();
+  updateDoc(visit,{last:serverTimestamp()}).catch(()=>{});
+}
+
+onAuthStateChanged(auth,user=>{
+  const owner=user?.email===OWNER;
+  if(!user&&!adminPage){signInAnonymously(auth);return}
+  $("login").hidden=!(adminPage&&!owner);
+  if(!user){$("notes").textContent="";return}
+  if(!owner&&(adminPage||started))return;
+  started=true;
+  showNotes(owner);
+  if(owner){visit=null;$("admin").hidden=false;showLog()}
+  else if(!adminPage){
+    startVisit(user.uid);
+    setInterval(()=>{if(!document.hidden)ping()},30000);
+    document.addEventListener("visibilitychange",()=>{
+      if(document.hidden)ping();
+      else if(Date.now()-lastSeen>300000)startVisit(user.uid);
+    });
+  }
+});
+
+$("enter").onclick=()=>signInWithEmailAndPassword(auth,$("email").value,$("pass").value).catch(()=>alert("ئیمەیڵ یان وشەی نهێنی هەڵەیە"));
+$("add").onclick=async()=>{
+  const text=$("text").value.trim();
+  if(!text)return;
+  $("text").value="";
+  await addDoc(collection(db,"notes"),{text,at:serverTimestamp()});
+};
+</script>
+</body>
+</html>
